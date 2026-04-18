@@ -1,0 +1,104 @@
+#include "main.h"
+#include "stm32f4xx_hal.h"
+#include <stdio.h>
+
+TIM_HandleTypeDef htim2;
+
+uint32_t icVal1 = 0, icVal2 = 0;
+uint8_t isFirstCaptured = 0;
+float distance = 0;
+
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_TIM2_Init(void);
+
+int main(void)
+{
+  HAL_Init();
+  SystemClock_Config();
+  MX_GPIO_Init();
+  MX_TIM2_Init();
+
+  // Start Input Capture interrupt
+  HAL_TIM_IC_Start_IT(&htim2, TIM_CHANNEL_1);
+
+  while (1)
+  {
+    // Send TRIG pulse
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);
+    HAL_Delay(2);
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);
+    HAL_Delay(1); // >10 µs
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);
+
+    HAL_Delay(100); // Wait before next measurement
+    printf("Distance: %.2f cm\r\n", distance);
+  }
+}
+
+/* TIM2 init function */
+static void MX_TIM2_Init(void)
+{
+  TIM_IC_InitTypeDef sConfigIC = {0};
+
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 83;       // 84 MHz / 84 = 1 MHz tick
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 0xFFFF;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  HAL_TIM_IC_Init(&htim2);
+
+  sConfigIC.ICPolarity = TIM_INPUTCHANNELPOLARITY_RISING;
+  sConfigIC.ICSelection = TIM_ICSELECTION_DIRECTTI;
+  sConfigIC.ICPrescaler = TIM_ICPSC_DIV1;
+  sConfigIC.ICFilter = 0;
+  HAL_TIM_IC_ConfigChannel(&htim2, &sConfigIC, TIM_CHANNEL_1);
+}
+
+/* GPIO init function */
+static void MX_GPIO_Init(void)
+{
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+  // TRIG pin PB0
+  GPIO_InitStruct.Pin = GPIO_PIN_0;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  // PA0 is configured automatically by CubeMX for TIM2_CH1 (AF1)
+}
+
+/* Input Capture Callback */
+void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
+{
+  if(htim->Channel == HAL_TIM_ACTIVE_CHANNEL_1)
+  {
+    if(isFirstCaptured == 0)
+    {
+      icVal1 = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1); // Rising edge
+      __HAL_TIM_SET_CAPTUREPOLARITY(htim, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_FALLING);
+      isFirstCaptured = 1;
+    }
+    else if(isFirstCaptured == 1)
+    {
+      icVal2 = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1); // Falling edge
+      __HAL_TIM_SET_CAPTUREPOLARITY(htim, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_RISING);
+      isFirstCaptured = 0;
+
+      uint32_t pulseWidth = (icVal2 > icVal1) ? (icVal2 - icVal1) : ((htim->Instance->ARR - icVal1) + icVal2);
+      distance = (pulseWidth * 0.0343f) / 2.0f; // cm
+    }
+  }
+}
+
+/* TIM2 IRQ Handler */
+void TIM2_IRQHandler(void)
+{
+  HAL_TIM_IRQHandler(&htim2);
+}
